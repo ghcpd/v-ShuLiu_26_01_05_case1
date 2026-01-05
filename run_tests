@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Simple test runner used by the exercise
+set -euo pipefail
+pytest -q
