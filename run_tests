@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Simple test runner for ETag caching feature."""
+
+import sys
+import subprocess
+
+if __name__ == "__main__":
+    # Run the unit tests
+    result = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"],
+        cwd="."
+    )
+    sys.exit(result.returncode)
