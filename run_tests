@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Run the test suite (cross-platform helper).
+
+Usage: ./run_tests   (Unix)
+       python run_tests (Windows)
+"""
+import sys
+import subprocess
+
+try:
+    import pytest  # type: ignore
+except Exception:
+    print("pytest is required to run the tests. Install with: pip install pytest", file=sys.stderr)
+    raise
+
+code = subprocess.call([sys.executable, "-m", "pytest", "-q"])
+raise SystemExit(code)
