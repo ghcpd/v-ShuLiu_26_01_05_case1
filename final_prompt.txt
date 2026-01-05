@@ -1,0 +1,146 @@
+Role & Objective
+You are an experienced backend engineer focused on HTTP API design, evolution, and backward-compatible improvements, working in a local Python repository that already contains an HTTP API service and tests. Your objective is to add ETag-based caching and conditional GET support to an existing read-only endpoint as a backward-compatible feature and performance improvement, without breaking any current consumers.
+
+Inputs & Context
+- You are working in a Python codebase that already includes at least the following files:
+  - server.py: HTTP API handler logic.
+  - cache_utils.py: helpers for ETag and cache behavior.
+  - tests/test_etag_cache.py: tests validating ETag and cache behavior.
+  - run_tests: a one-command test runner script.
+- The service currently exposes a read-only endpoint:
+  - GET /api/articles/<id>
+- Existing behavior of GET /api/articles/<id>:
+  - Always returns 200 OK with a JSON body describing the article.
+  - Does not send any caching headers.
+  - Clients always download the full payload, even when unchanged.
+- Legacy assumptions that must remain valid:
+  - Clients send simple GET requests without conditional headers.
+  - GET /api/articles/<id> returns a JSON object with at least: id, title, body, updated_at.
+  - Non-2xx responses are rare and their status codes and JSON structure must stay unchanged.
+
+Step-by-Step Instructions
+1. Repository inspection and test discovery
+- Locate and inspect server.py to understand how the GET /api/articles/<id> endpoint is currently implemented, including how it loads articles, formats JSON, and returns HTTP responses.
+- Locate and inspect cache_utils.py to understand or introduce helpers related to ETag computation and conditional request handling.
+- Locate and inspect tests/test_etag_cache.py to understand the expected behavior for ETag and caching, and ensure your implementation satisfies all existing tests.
+- Confirm there is an executable test runner script named run_tests in the repository root.
+
+2. Establish current test baseline
+- Execute the test suite using the run_tests script from the repository root (for example, by running ./run_tests or the equivalent for the current environment).
+- Observe and record the current test results before making any code changes, especially any tests related to ETag and caching.
+
+3. Design ETag-based caching behavior
+- For the existing read-only endpoint GET /api/articles/<id>, design an ETag-based caching mechanism.
+- Define a deterministic, strong ETag representation of the article’s current state. The ETag must:
+  - Be based on fields that fully represent the current article version, such as id, updated_at, and a checksum of body.
+  - Change whenever any of the chosen fields change, so that it is safe as a strong validator.
+  - Be computed entirely in-process, without any external services or network calls.
+- Define internal cache classification semantics for observability:
+  - cache_status = "miss" when a full body is returned (HTTP 200).
+  - cache_status = "hit" when a 304 Not Modified response is returned.
+- Define how these cache_status values will be exposed through return values or helpers so that tests can validate them.
+
+4. Implement ETag computation in cache_utils.py
+- Implement or update a helper function in cache_utils.py that:
+  - Accepts the article’s identifying and versioning data (for example, id, updated_at, body) as input.
+  - Computes a deterministic, strong ETag value, such as a SHA-256 hash over a canonical serialization of these fields.
+  - Returns the ETag in a standard HTTP format, including quotation marks if appropriate (for example, "\"<hash>\"").
+- Ensure the ETag computation is deterministic and does not rely on randomness, time-of-day, or external state beyond the provided article fields.
+- Keep the helper’s public API (name, arguments, and return shape) consistent with what tests expect in tests/test_etag_cache.py. If tests explicitly define a required helper interface, implement it exactly.
+
+5. Implement conditional request evaluation in cache_utils.py
+- Implement or refine a helper function in cache_utils.py that evaluates conditional GET semantics based on the request headers and the current article ETag.
+- This helper should:
+  - Accept the client’s If-None-Match header value (if present) and the current article ETag.
+  - Determine whether the request is a cache hit (ETag matches) or a cache miss (no header or mismatch).
+  - Return structured information indicating:
+    - The appropriate HTTP status code: 200 for miss, 304 for hit.
+    - The cache_status value: "miss" for 200, "hit" for 304.
+    - Whether a response body should be included (no body for 304, full body for 200).
+- Ensure this helper’s behavior matches both the specification here and the expectations encoded in tests/test_etag_cache.py.
+
+6. Integrate ETag and conditional GET into server.py
+- Modify the implementation of GET /api/articles/<id> in server.py to use the helpers from cache_utils.py.
+- For every successful article retrieval (where the article exists and a 2xx response would be returned):
+  - Compute the current article ETag using the helper from cache_utils.py, based on id, updated_at, and body (and any other necessary fields).
+  - Read the If-None-Match request header, if provided by the client.
+  - Use the conditional evaluation helper to decide whether the response is a cache hit or miss.
+- Implement response branching behavior as follows:
+  - If the article is found and the client does not send If-None-Match or it does not match the current ETag:
+    - Respond with HTTP 200 OK.
+    - Include the full JSON representation of the article in the response body.
+    - Ensure the JSON includes id, title, body, and updated_at with their original types and schema.
+    - Include an ETag response header with the current ETag value.
+    - Include an X-Cache-Status response header with the value MISS.
+    - Internally classify and expose cache_status as "miss".
+  - If the article is found and the client sends If-None-Match that matches the current ETag:
+    - Respond with HTTP 304 Not Modified.
+    - Do not include any JSON body in the response.
+    - Include an ETag response header with the same current ETag value.
+    - Include an X-Cache-Status response header with the value HIT.
+    - Internally classify and expose cache_status as "hit".
+- Ensure that for all non-2xx scenarios (such as article not found, server errors, or validation errors), the existing behavior remains unchanged, including status codes, JSON error schema, and any relied-on headers.
+- Ensure that for clients that do not send If-None-Match, the behavior is equivalent to the previous implementation except for the presence of the new headers (ETag and X-Cache-Status).
+
+7. Preserve backward compatibility and idempotence
+- Confirm that GET /api/articles/<id> still returns the same JSON structure for 200 OK responses as before, including at least id, title, body, and updated_at with unchanged field types.
+- Confirm that legacy clients that do not send If-None-Match still always receive 200 OK with a full article JSON body, with only additional headers ETag and X-Cache-Status: MISS.
+- Confirm that error and exceptional responses (non-2xx) are not modified in status code, response body shape, or relied-on headers.
+- Ensure that the ETag and conditional caching logic is idempotent: handling the same logical request multiple times in a row must produce the same HTTP response for the same article state and the same headers.
+
+8. Logging, observability, and internal structure
+- Preserve existing logging and error handling patterns in server.py and cache_utils.py.
+- Where appropriate, extend logging to include cache-related information (for example, cache_status or ETag values) without removing or altering existing log fields in a breaking way.
+- You may refactor internal helper functions in server.py or cache_utils.py to keep the implementation clean, but must not change any public API that tests depend on (function names, arguments, or return types) unless the tests explicitly require a particular change.
+
+9. Documentation updates
+- Update or create README.md with:
+  - A brief description of the ETag and conditional GET feature, including how clients can benefit from it.
+  - A clear instruction on how to run tests with a single command using the run_tests script (for example: ./run_tests).
+  - A statement that this is a backward-compatible improvement and that legacy clients do not need to change their behavior to continue working.
+- Update or create docs/etag_design.md with:
+  - A description of how ETag values are computed from article fields, including which fields are used and how they are combined.
+  - Short, concrete HTTP request/response examples for:
+    - A cache miss (200 OK) where the client either does not send If-None-Match or sends a non-matching ETag.
+    - A cache hit (304 Not Modified) where the client sends If-None-Match that matches the current ETag.
+  - A clear explanation of compatibility guarantees for legacy clients, including that they will continue to receive 200 OK responses with full bodies and unchanged JSON schema.
+
+10. Test execution and verification
+- After implementing the ETag and conditional GET behavior and updating documentation, run the test suite again using the run_tests script from the repository root.
+- If any tests fail, iteratively refine your implementation in server.py and cache_utils.py, without modifying tests/test_etag_cache.py or run_tests, until all tests pass.
+- Do not add or modify any other test files unless absolutely necessary. If tests/test_etag_cache.py is missing critical coverage for ETag or cache edge cases, you may add at most one new test file under tests/ that is directly related to ETag and conditional GET behavior. If you do so, include a file-level comment describing why this new test file exists and which specific behavior it covers.
+
+11. Final reporting behavior (for your final response)
+- When presenting your final answer (outside of this prompt), prepare a concise summary that includes:
+  - Which files were modified or created (for example: server.py, cache_utils.py, tests/test_etag_cache.py, README.md, docs/etag_design.md, run_tests).
+  - A 1–2 sentence explanation of the key behavioral changes concerning ETag, conditional GET, and backward compatibility.
+  - The verbatim output from the final invocation of the run_tests script after all changes pass.
+  - Explicit confirmation that:
+    - Legacy clients that do not send If-None-Match still receive 200 OK responses with the unchanged JSON structure.
+    - New clients can rely on ETag and X-Cache-Status headers to implement conditional requests and benefit from cache hits (304 responses).
+
+Output Specification
+- Implement the described ETag and conditional GET behavior in the existing Python repository, updating only the allowed files:
+  - You may modify: server.py, cache_utils.py, README.md, and documentation files under docs/.
+  - You must not modify: tests/test_etag_cache.py, run_tests, or any other existing test files unless explicitly allowed; you may add at most one new test file under tests/ directly related to ETag/conditional GET behavior if necessary.
+- Ensure that after your changes, running the run_tests script results in all tests passing.
+- Your final code must be deterministic, production-oriented, and directly runnable in this repository without additional external dependencies or configuration.
+
+Constraints & Preferences
+- Do not add new endpoints or change HTTP methods; all changes must be implemented within the existing GET /api/articles/<id> endpoint and its supporting helpers.
+- Do not alter the existing JSON schema for successful 200 OK responses; id, title, body, and updated_at must remain present with the same types.
+- Do not change the shape, status codes, or key headers of non-2xx responses.
+- All ETag computation and conditional evaluation must be fully in-process and deterministic, relying only on article data and not on external systems.
+- Maintain backward compatibility at all times, treating this as a feature/performance improvement rather than a breaking change.
+- Keep function signatures and return shapes used by tests unchanged unless tests explicitly require a different structure.
+
+Quality Gates
+- Verify that the ETag computation is deterministic and changes whenever id, updated_at, or body change.
+- Verify that 304 Not Modified responses never include a JSON body and always include the correct ETag and X-Cache-Status: HIT headers.
+- Verify that 200 OK responses always include the full JSON article body with the original schema, and include the correct ETag and X-Cache-Status: MISS headers.
+- Verify through tests/test_etag_cache.py (and any additional allowed tests) that cache_status values are correctly set to "hit" or "miss" and that behavior matches conditional request semantics.
+- Confirm via the final run of the run_tests script that all tests pass after your changes.
+- Ensure all implementation and documentation changes strictly follow the constraints and compatibility requirements listed above.
+
+Critical Instruction
+At all times, treat this work as a backward-compatible feature and performance enhancement: preserve existing behavior and JSON schemas for legacy clients that do not use ETag headers, ensure no breaking changes to error responses, avoid adding new endpoints or changing HTTP methods, and rely solely on deterministic, in-process logic for ETag computation and conditional request handling.
